@@ -281,3 +281,30 @@ def test_a_single_type_test_beside_another_condition_becomes_the_edge_match(wher
     edge = ops[1]
     assert isinstance(edge, ASTEdge) and edge.edge_match is not None
     assert _is_in_values(edge.edge_match["type"]) == ["R"]
+
+
+def test_relationship_type_test_declines_shapes_it_cannot_fold() -> None:
+    from graphistry.compute.gfql.cypher.where_membership import _relationship_type_test
+    from graphistry.compute.gfql.expr_parser import (
+        BinaryOp, FunctionCall, Identifier, ListLiteral, Literal, PropertyAccessExpr,
+    )
+
+    r = Identifier("r")
+    nested = PropertyAccessExpr(PropertyAccessExpr(r, "x"), "type")
+    assert _relationship_type_test(BinaryOp("=", nested, Literal("R"))) is None
+    assert _relationship_type_test(BinaryOp("in", FunctionCall("type", (r,)), PropertyAccessExpr(r, "kinds"))) is None
+    assert _relationship_type_test(BinaryOp("in", FunctionCall("type", (r,)), ListLiteral((Literal(1), Literal(2))))) is None
+    assert _relationship_type_test(BinaryOp("=", FunctionCall("type", (r,)), Literal("R"))) == ("r", ["R"])
+
+
+def test_an_unparseable_sibling_condition_keeps_the_type_test_in_the_where() -> None:
+    from graphistry.compute.gfql.cypher.ast import SourceSpan
+    from graphistry.compute.gfql.cypher.where_membership import _literal_membership_seed
+
+    ops = _lowered("MATCH (a)-[r]->(b) RETURN b")
+    targets = {"a": ops[0], "r": ops[1], "b": ops[2]}
+    span = SourceSpan(line=1, column=1, end_line=1, end_column=1, start_pos=0, end_pos=0)
+    seed = _literal_membership_seed(
+        "type(r) IN ['R', 'S']", span=span, alias_targets=targets, params=None, other_conjuncts=["r.w >"],
+    )
+    assert seed is None
