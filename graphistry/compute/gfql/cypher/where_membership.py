@@ -8,7 +8,8 @@ holding null keep their three-valued evaluation; OR, NOT and nested lists stay i
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Tuple, Union
+import re
+from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Sequence, Tuple, Union
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
@@ -60,12 +61,20 @@ def _foldable_edge(target: Optional[ASTObject]) -> bool:
             and target.min_hops is None and target.max_hops is None and not target.to_fixed_point)
 
 
+def _mentions_type(texts: Sequence[str], alias: str) -> bool:
+    """Another conjunct tests the same relationship's type. Text based: a false hit only declines the fold."""
+    name = re.escape(alias)
+    pattern = rf"(?i:\btype)\s*\(\s*{name}\s*\)|(?<![\w.]){name}\s*(?:\.\s*type\b|:)"
+    return any(re.search(pattern, text) for text in texts)
+
+
 def _literal_membership_seed(
     text: str,
     *,
     span: "SourceSpan",
     alias_targets: Mapping[str, ASTObject],
     params: Optional[Mapping[str, Any]],  # hygiene-ok: explicit-any -- Cypher params are heterogeneous JSON scalars
+    other_conjuncts: Sequence[str] = (),
 ) -> Optional[Tuple["PropertyRef", List[Scalar]]]:
     """``alias.prop IN [scalar literals]`` as (property, values), else None."""
     from graphistry.compute.gfql.cypher.ast import PropertyRef
@@ -78,7 +87,8 @@ def _literal_membership_seed(
     except GFQLValidationError:
         return None  # the row evaluator reports it, with its own wording
     types = _relationship_type_test(node)
-    if types is not None and node.op != "=" and _foldable_edge(alias_targets.get(types[0])):  # a lone `=` already folds as a scalar
+    if (types is not None and node.op != "="  # a lone `=` already folds as a scalar
+            and _foldable_edge(alias_targets.get(types[0])) and not _mentions_type(other_conjuncts, types[0])):
         return PropertyRef(alias=types[0], property="type", span=span), list(types[1])
     if not isinstance(node, BinaryOp) or node.op != "in":
         return None
@@ -142,8 +152,10 @@ def peel_literal_membership_where(
 
     conjuncts = _flatten_and_conjuncts(expr.text)
     kept: List[str] = []
-    for text in conjuncts:
-        seed = _literal_membership_seed(text, span=expr.span, alias_targets=alias_targets, params=params)
+    for position, text in enumerate(conjuncts):
+        seed = _literal_membership_seed(
+            text, span=expr.span, alias_targets=alias_targets, params=params,
+            other_conjuncts=conjuncts[:position] + conjuncts[position + 1:])
         if seed is None:
             kept.append(text)
             continue
