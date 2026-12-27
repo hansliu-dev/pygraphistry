@@ -8,13 +8,12 @@ holding null keep their three-valued evaluation; OR, NOT and nested lists stay i
 from __future__ import annotations
 
 import math
-import re
 from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Sequence, Tuple, Union
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.expr_parser import (
-    BinaryOp, ExprNode, FunctionCall, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr)
+    BinaryOp, ExprNode, FunctionCall, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr, iter_expr_children)
 from graphistry.compute.predicates.is_in import is_in
 
 if TYPE_CHECKING:
@@ -61,11 +60,15 @@ def _foldable_edge(target: Optional[ASTObject]) -> bool:
             and target.min_hops is None and target.max_hops is None and not target.to_fixed_point)
 
 
-def _mentions_type(texts: Sequence[str], alias: str) -> bool:
-    """Another conjunct tests the same relationship's type. Text based: a false hit only declines the fold."""
-    name = re.escape(alias)
-    pattern = rf"(?i:\btype)\s*\(\s*{name}\s*\)|(?<![\w.]){name}\s*(?:\.\s*type\b|:)"
-    return any(re.search(pattern, text) for text in texts)
+def _tests_type(node: ExprNode, alias: str) -> bool:
+    """``type(alias)`` or ``alias.type`` anywhere in a parsed expression."""
+    if isinstance(node, FunctionCall) and node.name.lower() == "type" and any(
+        isinstance(arg, Identifier) and arg.name == alias for arg in node.args
+    ):
+        return True
+    if isinstance(node, PropertyAccessExpr) and node.property == "type" and isinstance(node.value, Identifier) and node.value.name == alias:
+        return True
+    return any(_tests_type(child, alias) for child in iter_expr_children(node))
 
 
 def _literal_membership_seed(
@@ -88,7 +91,16 @@ def _literal_membership_seed(
         return None  # the row evaluator reports it, with its own wording
     types = _relationship_type_test(node)
     if (types is not None and node.op != "="  # a lone `=` already folds as a scalar
-            and _foldable_edge(alias_targets.get(types[0])) and not _mentions_type(other_conjuncts, types[0])):
+            and _foldable_edge(alias_targets.get(types[0]))):
+        try:
+            others = [
+                _parse_row_expr(other, params=params, alias_targets=alias_targets, field="where", line=span.line, column=span.column)
+                for other in other_conjuncts
+            ]
+        except GFQLValidationError:
+            return None
+        if any(_tests_type(other, types[0]) for other in others):
+            return None  # two filters on one relationship's type are never merged
         return PropertyRef(alias=types[0], property="type", span=span), list(types[1])
     if not isinstance(node, BinaryOp) or node.op != "in":
         return None

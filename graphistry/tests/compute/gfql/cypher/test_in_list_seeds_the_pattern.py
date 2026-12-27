@@ -251,13 +251,24 @@ def test_relationship_type_alternatives_return_the_typed_rows(where: str, engine
     assert list(zip(out["x"].to_list(), out["y"].to_list())) == [(1, 2), (2, 3), (3, 1)]
 
 
-def test_a_second_type_condition_keeps_the_type_alternatives_in_the_where() -> None:
+@pytest.mark.parametrize(
+    "second",
+    ["type(r) <> 'Z'", "type(`r`) <> 'Z'", "type((r)) <> 'Z'", "NOT r.type = 'Z'", "(r.w > 1 OR type(r) = 'Q')"],
+)
+def test_a_second_type_condition_keeps_the_type_alternatives_in_the_where(second: str) -> None:
     from graphistry.compute.exceptions import GFQLValidationError
 
     try:
-        ops = _lowered("MATCH (a)-[r]->(b) WHERE type(r) IN ['R', 'S'] AND type(r) <> 'Z' RETURN b")
+        ops = _lowered(f"MATCH (a)-[r]->(b) WHERE type(r) IN ['R', 'S'] AND {second} RETURN b")
     except GFQLValidationError:
         return
     edge = ops[1]
     assert isinstance(edge, ASTEdge)
     assert not isinstance((edge.edge_match or {}).get("type"), IsIn)
+
+
+def test_type_text_inside_a_string_does_not_block_the_fold() -> None:
+    ops = _lowered("MATCH (a)-[r]->(b) WHERE type(r) IN ['R', 'S'] AND r.note = 'type(r)' RETURN b")
+    edge = ops[1]
+    assert isinstance(edge, ASTEdge) and edge.edge_match is not None
+    assert sorted(_is_in_values(edge.edge_match["type"])) == ["R", "S"]
