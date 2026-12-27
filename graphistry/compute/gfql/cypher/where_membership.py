@@ -12,13 +12,52 @@ from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Tuple, Union
 
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
-from graphistry.compute.gfql.expr_parser import BinaryOp, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr
+from graphistry.compute.gfql.expr_parser import (
+    BinaryOp, ExprNode, FunctionCall, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr)
 from graphistry.compute.predicates.is_in import is_in
 
 if TYPE_CHECKING:
     from graphistry.compute.gfql.cypher.ast import ExpressionText, PropertyRef, SourceSpan
 
 Scalar = Union[str, int, float]
+
+
+def _relationship_type_test(node: ExprNode) -> Optional[Tuple[str, List[str]]]:
+    """``type(r)`` / ``r.type`` ``=``/``IN`` text literals, or an OR of them over one ``r``; else None."""
+    if not isinstance(node, BinaryOp):
+        return None
+    if node.op == "or":
+        left, right = _relationship_type_test(node.left), _relationship_type_test(node.right)
+        if left is None or right is None or left[0] != right[0]:
+            return None
+        return left[0], left[1] + [value for value in right[1] if value not in left[1]]
+    if node.op not in {"=", "in"}:
+        return None
+    subject = node.left
+    if isinstance(subject, FunctionCall) and subject.name == "type" and len(subject.args) == 1:
+        subject = subject.args[0]
+    elif isinstance(subject, PropertyAccessExpr) and subject.property == "type":
+        subject = subject.value
+    else:
+        return None
+    if not isinstance(subject, Identifier):
+        return None
+    if node.op == "=":
+        items: List[ExprNode] = [node.right]
+    elif isinstance(node.right, ListLiteral):
+        items = list(node.right.items)
+    else:
+        return None
+    values = [item.value for item in items if isinstance(item, ExprLiteral) and isinstance(item.value, str)]
+    if not values or len(values) != len(items):
+        return None
+    return subject.name, values
+
+
+def _foldable_edge(target: Optional[ASTObject]) -> bool:
+    """A fixed-length relationship with no type filter yet: two filters on one key cannot be merged for flags."""
+    return (isinstance(target, ASTEdge) and "type" not in (target.edge_match or {})
+            and target.min_hops is None and target.max_hops is None and not target.to_fixed_point)
 
 
 def _literal_membership_seed(
@@ -38,6 +77,9 @@ def _literal_membership_seed(
         )
     except GFQLValidationError:
         return None  # the row evaluator reports it, with its own wording
+    types = _relationship_type_test(node)
+    if types is not None and node.op != "=" and _foldable_edge(alias_targets.get(types[0])):  # a lone `=` already folds as a scalar
+        return PropertyRef(alias=types[0], property="type", span=span), list(types[1])
     if not isinstance(node, BinaryOp) or node.op != "in":
         return None
     if not (isinstance(node.left, PropertyAccessExpr) and isinstance(node.left.value, Identifier)):

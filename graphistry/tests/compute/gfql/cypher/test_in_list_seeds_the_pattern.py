@@ -196,3 +196,56 @@ def test_an_alias_outside_the_pattern_is_left_for_the_where_to_report() -> None:
     span = SourceSpan(line=1, column=1, end_line=1, end_column=1, start_pos=0, end_pos=0)
     assert _literal_membership_seed("z.id IN [1]", span=span, alias_targets=targets, params=None) is None
     assert _literal_membership_seed("a.id IN [1]", span=span, alias_targets=targets, params=None) is not None
+
+
+_TYPE_TESTS = [
+    "type(r) IN ['R', 'S']",
+    "type(r) = 'R' OR type(r) = 'S'",
+    "r:R OR r:S",
+    "r:S OR type(r) = 'R' OR r.type IN ['S']",
+]
+
+
+@pytest.mark.parametrize("where", _TYPE_TESTS)
+def test_relationship_type_alternatives_become_the_edge_match(where: str) -> None:
+    ops = _lowered(f"MATCH (a)-[r]->(b) WHERE {where} RETURN b")
+    edge = ops[1]
+    assert isinstance(edge, ASTEdge) and edge.edge_match is not None
+    assert sorted(_is_in_values(edge.edge_match["type"])) == ["R", "S"]
+    assert _where_rows_exprs(ops) == []
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (a)-[r:R]->(b) WHERE type(r) IN ['R', 'S'] RETURN b",
+        "MATCH (a)-[r*1..2]->(b) WHERE type(r) IN ['R', 'S'] RETURN b",
+        "MATCH (a)-[r]->(b)-[q]->(c) WHERE type(r) = 'R' OR type(q) = 'S' RETURN c",
+    ],
+)
+def test_relationship_type_alternatives_outside_the_safe_shape_are_not_folded(query: str) -> None:
+    from graphistry.compute.exceptions import GFQLValidationError
+
+    try:
+        ops = _lowered(query)
+    except GFQLValidationError:
+        return
+    edges = [op for op in ops if isinstance(op, ASTEdge)]
+    assert not any(isinstance((edge.edge_match or {}).get("type"), IsIn) for edge in edges)
+
+
+@pytest.mark.parametrize("engine", ["pandas", "polars"])
+@pytest.mark.parametrize("where", _TYPE_TESTS)
+def test_relationship_type_alternatives_return_the_typed_rows(where: str, engine: str) -> None:
+    nodes = pd.DataFrame({"id": [1, 2, 3, 4]})
+    edges = pd.DataFrame({
+        "s": [1, 2, 3, 1, 2], "d": [2, 3, 1, 3, 2],
+        "type": ["R", "S", "R", "Q", None],
+    })
+    if engine == "polars":
+        pl = pytest.importorskip("polars")
+        g = graphistry.nodes(pl.from_pandas(nodes), "id").edges(pl.from_pandas(edges), "s", "d")
+    else:
+        g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
+    out = g.gfql(f"MATCH (a)-[r]->(b) WHERE {where} RETURN a.id AS x, b.id AS y ORDER BY x, y", engine=engine)._nodes
+    assert list(zip(out["x"].to_list(), out["y"].to_list())) == [(1, 2), (2, 3), (3, 1)]
