@@ -249,3 +249,15 @@ def test_relationship_type_alternatives_return_the_typed_rows(where: str, engine
         g = graphistry.nodes(nodes, "id").edges(edges, "s", "d")
     out = g.gfql(f"MATCH (a)-[r]->(b) WHERE {where} RETURN a.id AS x, b.id AS y ORDER BY x, y", engine=engine)._nodes
     assert list(zip(out["x"].to_list(), out["y"].to_list())) == [(1, 2), (2, 3), (3, 1)]
+
+
+def test_a_second_type_condition_keeps_the_type_alternatives_in_the_where() -> None:
+    from graphistry.compute.exceptions import GFQLValidationError
+
+    try:
+        ops = _lowered("MATCH (a)-[r]->(b) WHERE type(r) IN ['R', 'S'] AND type(r) <> 'Z' RETURN b")
+    except GFQLValidationError:
+        return
+    edge = ops[1]
+    assert isinstance(edge, ASTEdge)
+    assert not isinstance((edge.edge_match or {}).get("type"), IsIn)
