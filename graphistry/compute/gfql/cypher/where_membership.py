@@ -93,8 +93,11 @@ def _literal_membership_seed(
     except GFQLValidationError:
         return None  # the row evaluator reports it, with its own wording
     types = _relationship_type_test(node)
-    if (types is not None and node.op != "="  # a lone `=` already folds as a scalar
-            and _foldable_edge(alias_targets.get(types[0]))):
+    # a WHERE that is exactly one `type(r) = 'x'` is folded later, as a scalar
+    folds_later = (
+        isinstance(node, BinaryOp) and node.op == "=" and not other_conjuncts and isinstance(node.left, FunctionCall)
+    )
+    if types is not None and not folds_later and _foldable_edge(alias_targets.get(types[0])):
         try:
             others = [
                 _parse_row_expr(other, params=params, alias_targets=alias_targets, field="where", line=span.line, column=span.column)

@@ -273,3 +273,11 @@ def test_type_text_inside_a_string_does_not_block_the_fold() -> None:
     edge = ops[1]
     assert isinstance(edge, ASTEdge) and edge.edge_match is not None
     assert sorted(_is_in_values(edge.edge_match["type"])) == ["R", "S"]
+
+
+@pytest.mark.parametrize("where", ["r.type = 'R' AND (r.w > 1 OR r.w < 0)", "type(r) = 'R' AND (r.w > 1 OR r.w < 0)"])
+def test_a_single_type_test_beside_another_condition_becomes_the_edge_match(where: str) -> None:
+    ops = _lowered(f"MATCH (a)-[r]->(b) WHERE {where} RETURN b")
+    edge = ops[1]
+    assert isinstance(edge, ASTEdge) and edge.edge_match is not None
+    assert _is_in_values(edge.edge_match["type"]) == ["R"]
