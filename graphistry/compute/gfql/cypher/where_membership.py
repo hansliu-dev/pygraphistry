@@ -13,7 +13,8 @@ from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Sequence, Tuple,
 from graphistry.compute.ast import ASTEdge, ASTNode, ASTObject
 from graphistry.compute.exceptions import GFQLValidationError
 from graphistry.compute.gfql.expr_parser import (
-    BinaryOp, ExprNode, FunctionCall, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr, iter_expr_children)
+    BinaryOp, ExprNode, FunctionCall, Identifier, ListLiteral, Literal as ExprLiteral, PropertyAccessExpr, SubscriptExpr,
+    iter_expr_children)
 from graphistry.compute.predicates.is_in import is_in
 
 if TYPE_CHECKING:
@@ -61,8 +62,10 @@ def _foldable_edge(target: Optional[ASTObject]) -> bool:
 
 
 def _tests_type(node: ExprNode, alias: str) -> bool:
-    """``type(alias)`` or ``alias.type`` anywhere in a parsed expression."""
-    if isinstance(node, FunctionCall) and node.name.lower() == "type" and any(
+    """``type(alias)``, ``alias.type``, ``alias[...]`` or ``properties(alias)`` anywhere in a parsed expression."""
+    if isinstance(node, SubscriptExpr) and isinstance(node.value, Identifier) and node.value.name == alias:
+        return True
+    if isinstance(node, FunctionCall) and node.name.lower() in {"type", "properties"} and any(
         isinstance(arg, Identifier) and arg.name == alias for arg in node.args
     ):
         return True

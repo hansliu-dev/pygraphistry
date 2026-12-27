@@ -253,7 +253,8 @@ def test_relationship_type_alternatives_return_the_typed_rows(where: str, engine
 
 @pytest.mark.parametrize(
     "second",
-    ["type(r) <> 'Z'", "type(`r`) <> 'Z'", "type((r)) <> 'Z'", "NOT r.type = 'Z'", "(r.w > 1 OR type(r) = 'Q')"],
+    ["type(r) <> 'Z'", "type(`r`) <> 'Z'", "type((r)) <> 'Z'", "NOT r.type = 'Z'", "(r.w > 1 OR type(r) = 'Q')",
+     "r['type'] <> 'Z'", "properties(r).type <> 'Z'"],
 )
 def test_a_second_type_condition_keeps_the_type_alternatives_in_the_where(second: str) -> None:
     from graphistry.compute.exceptions import GFQLValidationError
